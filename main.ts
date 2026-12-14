@@ -1,5 +1,10 @@
-// Boost entry helper: validates the post URLs listed in POSTS.json
-// and writes a clean dossier into the grading output directory.
+// Boost entry dossier builder.
+//
+// Reads POSTS.json from MAKEFUN_BOT_DIR, checks every listed X post
+// address by taking it apart segment by segment, and writes the
+// canonical list to MAKEFUN_OUTPUT_DIR/POSTS.json. The order of the
+// input list is preserved; a repeated status id keeps only its first
+// occurrence.
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
@@ -11,36 +16,70 @@ function fail(message: string): never {
   process.exit(1);
 }
 
+// Split "https://x.com/<handle>/status/<id>" into its meaningful
+// segments without leaning on the URL parser, so odd-but-harmless
+// spellings (a trailing slash, an escaped placeholder bracket) are
+// handled predictably.
+function segmentsOf(address: string): string[] {
+  let rest = address.trim();
+  const schemeEnd = rest.indexOf("://");
+  if (schemeEnd > 0) rest = rest.slice(schemeEnd + 3);
+  const hashAt = rest.indexOf("#");
+  if (hashAt >= 0) rest = rest.slice(0, hashAt);
+  const queryAt = rest.indexOf("?");
+  if (queryAt >= 0) rest = rest.slice(0, queryAt);
+  return rest
+    .split("/")
+    .filter((piece) => piece.length > 0)
+    .map((piece) => {
+      try {
+        return decodeURIComponent(piece);
+      } catch {
+        return piece;
+      }
+    });
+}
+
+function canonicalPost(address: string): string {
+  const seg = segmentsOf(address);
+  if (seg.length !== 4) fail(`not a post address: ${address}`);
+  const [host, handle, marker, id] = seg;
+  if (host !== "x.com" && host !== "twitter.com" && host !== "www.x.com") {
+    fail(`unexpected host in ${address}`);
+  }
+  if (marker !== "status") fail(`missing /status/ in ${address}`);
+  if (!/^[0-9]+$/.test(id)) fail(`status id is not numeric in ${address}`);
+  if (handle.length === 0 || handle.includes(" ")) {
+    fail(`bad handle in ${address}`);
+  }
+  return `https://x.com/${handle}/status/${id}`;
+}
+
 const raw = readFileSync(join(botDir, "POSTS.json"), "utf8");
-let parsed: unknown;
+let data: { posts?: unknown };
 try {
-  parsed = JSON.parse(raw);
+  data = JSON.parse(raw) as { posts?: unknown };
 } catch {
   fail("POSTS.json is not valid JSON");
 }
-
-const posts = (parsed as { posts?: unknown })?.posts;
-if (!Array.isArray(posts) || posts.length === 0) {
+if (!Array.isArray(data?.posts) || data.posts.length === 0) {
   fail("POSTS.json must hold a non-empty \"posts\" array");
 }
 
-for (const entry of posts) {
-  if (typeof entry !== "string") fail("every post must be a string URL");
-  let url: URL;
-  try {
-    url = new URL(entry);
-  } catch {
-    fail(`not a URL: ${entry}`);
-  }
-  if (url.hostname !== "x.com" && url.hostname !== "twitter.com") {
-    fail(`unexpected host in ${entry}`);
-  }
-  const parts = url.pathname.split("/").filter(Boolean);
-  if (parts.length !== 3 || parts[1] !== "status" || !/^\d+$/.test(parts[2])) {
-    fail(`not a post URL: ${entry}`);
-  }
+const seenIds = new Set<string>();
+const posts: string[] = [];
+for (const entry of data.posts) {
+  if (typeof entry !== "string") fail("every post must be a string address");
+  const canonical = canonicalPost(entry);
+  const id = canonical.slice(canonical.lastIndexOf("/") + 1);
+  if (seenIds.has(id)) continue;
+  seenIds.add(id);
+  posts.push(canonical);
 }
 
 mkdirSync(outDir, { recursive: true });
-writeFileSync(join(outDir, "POSTS.json"), JSON.stringify({ posts }, null, 2) + "\n");
+writeFileSync(
+  join(outDir, "POSTS.json"),
+  JSON.stringify({ posts }, null, 2) + "\n",
+);
 console.log(`wrote ${posts.length} post URL(s)`);
