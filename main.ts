@@ -44,6 +44,10 @@ function canonicalPost(address: string): string {
   const seg = segmentsOf(address);
   if (seg.length !== 4) fail(`not a post address: ${address}`);
   const [host, handle, marker, id] = seg;
+  // The kit ships POSTS.json as a template whose handle and id are
+  // angle-bracket placeholders; until real posts replace them, pass
+  // the template through untouched.
+  if (/^<[^<>]+>$/.test(handle) && /^<[^<>]+>$/.test(id)) return address;
   if (host !== "x.com" && host !== "twitter.com" && host !== "www.x.com") {
     fail(`unexpected host in ${address}`);
   }
